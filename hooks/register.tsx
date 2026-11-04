@@ -43,14 +43,15 @@ const highlight = async ($: EngineInterface, payload: { command?: string; code?:
   $.ui.invalidate('ui.render')
 }
 
-const renderRuns = (Text: any, runs: Run[], strength: number) =>
+const renderRuns = (Text: any, runs: Run[], strength: number, scope: string) =>
   runs.length === 0
     ? [<Text> </Text>]
     : runs.map(r =>
         r.fg === null && !r.b && !r.i && !r.u ? (
-          strength < 1 ? <Text dimColor>{r.t}</Text> : <Text>{r.t}</Text>
+          strength < 1 ? <Text dimColor hover={{ scope, dimColor: false }}>{r.t}</Text> : <Text>{r.t}</Text>
         ) : (
-          <Text color={r.fg === null ? undefined : soften(r.fg, strength)} dimColor={r.fg === null && strength < 1} bold={r.b} italic={r.i} underline={r.u}>
+          <Text color={r.fg === null ? undefined : soften(r.fg, strength)} dimColor={r.fg === null && strength < 1} bold={r.b} italic={r.i} underline={r.u}
+            hover={{ scope, ...(r.fg === null ? { dimColor: false } : { color: r.fg }) }}>
             {r.t}
           </Text>
         ),
@@ -119,6 +120,7 @@ export const register: Register = (on, userOptions) => {
     if (done === undefined || done === 'pending' || done === 'failed') return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
+    const scope = `syntax-cmd:${String(e.tool_use_id ?? keyOf(payload).length)}`
     const dot = e.props.isErrored || e.props.isInterrupted ? 'error' : e.props.isRunning ? 'inactive' : 'success'
 
     if (isShow) {
@@ -131,7 +133,7 @@ export const register: Register = (on, userOptions) => {
           </Text>
           <Box flexDirection="column" borderStyle="round" borderColor="inactive" paddingX={1} marginLeft={2}>
             {done.lines.map(runs => (
-              <Text wrap="wrap">{renderRuns(Text, runs, options.codeStrength)}</Text>
+              <Text wrap="wrap" hover={{ scope }}>{renderRuns(Text, runs, options.codeStrength, scope)}</Text>
             ))}
           </Box>
         </Box>
@@ -144,11 +146,11 @@ export const register: Register = (on, userOptions) => {
     return (
       <Box flexDirection="column">
         {shown.map((runs, n) => (
-          <Text wrap="wrap">
+          <Text wrap="wrap" hover={{ scope }}>
             {n === 0 ? <Text color={dot}>⏺ </Text> : <Text>{'  '}</Text>}
             {n === 0 ? <Text weight="bold">Bash</Text> : <Text>{'    '}</Text>}
             <Text dimColor>{n === 0 ? '(' : ' '}</Text>
-            {renderRuns(Text, runs, options.strength)}
+            {renderRuns(Text, runs, options.strength, scope)}
             {n === shown.length - 1 && hidden === 0 ? <Text dimColor>)</Text> : null}
           </Text>
         ))}
