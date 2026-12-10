@@ -57,6 +57,58 @@ const renderRuns = (Text: any, runs: Run[], strength: number, scope: string) =>
         ),
       )
 
+// Reply text cut at its top-level fenced blocks (opening at column 0, so none inside a list item) that name a language;
+// a bare, indented or unclosed fence stays in the markdown
+type Part = { kind: 'md'; text: string } | { kind: 'code'; language: string; code: string; raw: string }
+const OPEN = /^()(`{3,}|~{3,})[ \t]*([^\s`]*)[^`]*$/
+const LABELLED_FENCE = /^(`{3,}|~{3,})[ \t]*[^\s`~]/m
+
+const splitFences = (text: string): Part[] => {
+  const lines = text.split('\n')
+  const parts: Part[] = []
+  let md: string[] = []
+  const flush = () => {
+    const t = md.join('\n').replace(/^\n+|\n+$/g, '')
+    if (t.trim() !== '') parts.push({ kind: 'md', text: t })
+    md = []
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? ''
+    const open = OPEN.exec(line)
+    if (!open) { md.push(line); continue }
+    const [, indent = '', fence = '```', label = ''] = open
+    const close = new RegExp(`^ {0,3}${fence[0] === '`' ? '`' : '~'}{${fence.length},}[ \\t]*$`)
+    let end = i + 1
+    while (end < lines.length && !close.test(lines[end] ?? '')) end++
+    if (end >= lines.length) { md.push(...lines.slice(i)); break } // unclosed: the rest is markdown
+    const language = label.toLowerCase()
+    if (language === '') { md.push(...lines.slice(i, end + 1)); i = end; continue }
+    flush()
+    const strip = new RegExp(`^ {0,${indent.length}}`)
+    parts.push({
+      kind: 'code',
+      language,
+      code: lines.slice(i + 1, end).map(l => l.replace(strip, '')).join('\n'),
+      raw: lines.slice(i, end + 1).join('\n'),
+    })
+    i = end
+  }
+  flush()
+  return parts
+}
+
+// a failed block goes back into the markdown around it, for the built-in code block to draw
+const mergeFailed = (parts: Part[], failed: (p: Part & { kind: 'code' }) => boolean): Part[] => {
+  const out: Part[] = []
+  for (const p of parts) {
+    const asMd = p.kind === 'code' && failed(p) ? { kind: 'md' as const, text: p.raw } : p
+    const last = out[out.length - 1]
+    if (asMd.kind === 'md' && last?.kind === 'md') last.text = `${last.text}\n\n${asMd.text}`
+    else out.push(asMd.kind === 'md' ? { ...asMd } : asMd)
+  }
+  return out
+}
+
 export const register: Register = (on, userOptions) => {
   options = { ...options, ...(userOptions as Partial<Options>) }
 
@@ -158,4 +210,103 @@ export const register: Register = (on, userOptions) => {
       </Box>
     )
   })
+
+  // Edit / Write results: the engine draws the diff with its own colours; draw it again with the editor theme
+  on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
+    $.ui.log(`syntax-cmd: ToolResult ${String(e.props.tool)} keys=${Object.keys((e.props.output as object) ?? {}).join(',')}`, { to: 'debug' })
+    if ((e.props.tool !== 'Edit' && e.props.tool !== 'Write') || e.props.isErrored) return next(e)
+    const out = e.props.output as { filePath?: string; structuredPatch?: { oldStart: number; newStart: number; lines: string[] }[] } | null
+    const hunks = out?.structuredPatch
+    if (!out || !Array.isArray(hunks) || hunks.length === 0) return next(e)
+
+    // one source for all hunks (markers stripped) so the grammar state flows; separators are blank lines
+    const rows: { kind: ' ' | '+' | '-' | '~'; n: number }[] = []
+    const text: string[] = []
+    hunks.forEach((h, hi) => {
+      if (hi > 0) { rows.push({ kind: '~', n: 0 }); text.push('') }
+      let o = h.oldStart, nw = h.newStart
+      for (const l of h.lines) {
+        const k = (l[0] === '+' || l[0] === '-' ? l[0] : ' ') as ' ' | '+' | '-'
+        rows.push({ kind: k, n: k === '-' ? o : nw })
+        text.push(l.slice(1))
+        if (k !== '+') o++
+        if (k !== '-') nw++
+      }
+    })
+    const ext = /\.([A-Za-z0-9]+)$/.exec(out.filePath ?? '')?.[1] ?? 'txt'
+    const payload = { code: text.join('\n'), language: ext }
+    const done = cache.get(keyOf(payload))
+    if (done === undefined) void highlight($, payload)
+    if (done === undefined || done === 'pending' || done === 'failed') return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    const added = rows.filter(r => r.kind === '+').length
+    const removed = rows.filter(r => r.kind === '-').length
+    const width = String(Math.max(...rows.map(r => r.n))).length
+    const shown = e.props.isExpanded ? rows.length : Math.min(rows.length, 40)
+    const scope = `syntax-cmd:diff:${String(e.props.tool_use_id)}`
+
+    return (
+      <Box flexDirection="column" marginLeft={2}>
+        <Text dimColor>{`${added > 0 ? `Added ${added} line${added === 1 ? '' : 's'}` : ''}${added > 0 && removed > 0 ? ', ' : ''}${removed > 0 ? `removed ${removed} line${removed === 1 ? '' : 's'}` : ''}`}</Text>
+        {rows.slice(0, shown).map((r, n) => {
+          if (r.kind === '~') return <Text dimColor>{'  ' + ' '.repeat(width) + ' …'}</Text>
+          const bg = r.kind === '+' ? 'diffAdded' : r.kind === '-' ? 'diffRemoved' : undefined
+          const runs = done.lines[n] ?? []
+          return (
+            <Text wrap="wrap">
+              <Text dimColor backgroundColor={bg}>{`${String(r.n).padStart(width)} ${r.kind} `}</Text>
+              {runs.length === 0
+                ? <Text backgroundColor={bg}> </Text>
+                : runs.map(run => (
+                    <Text backgroundColor={bg} color={run.fg === null ? undefined : run.fg} bold={run.b} italic={run.i} underline={run.u}>{run.t}</Text>
+                  ))}
+            </Text>
+          )
+        })}
+        {shown < rows.length ? <Text dimColor>{`  … +${rows.length - shown} lines (ctrl+o to expand)`}</Text> : null}
+      </Box>
+    )
+  }).catch(($, e, next) => { $.ui.toast(`syntax-cmd diff: ${String((e as any)?.message ?? e)}`); return next(e) })
+
+  // fenced code blocks in Claude's replies: drawn with the editor theme once tokenized; until then (or if the tokenizer
+  // fails) the built-in drawing stands. Every markdown part goes through next(e), so hooks beneath (latex-render's
+  // $$ blocks) still see their text.
+  on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
+    if (e.surface !== 'terminal' || e.props.isSummary || !LABELLED_FENCE.test(e.props.text)) return next(e)
+    const parts = splitFences(e.props.text)
+    const blocks = parts.filter((p): p is Part & { kind: 'code' } => p.kind === 'code')
+    if (blocks.length === 0) return next(e)
+
+    const stateOf = (p: Part & { kind: 'code' }) => cache.get(keyOf({ code: p.code, language: p.language }))
+    for (const b of blocks) if (stateOf(b) === undefined) void highlight($, { code: b.code, language: b.language })
+    if (blocks.some(b => stateOf(b) === undefined || stateOf(b) === 'pending')) return next(e)
+
+    const ready = mergeFailed(parts, b => stateOf(b) === 'failed')
+    if (!ready.some(p => p.kind === 'code')) return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    const items = []
+    for (const [n, p] of ready.entries()) {
+      const top = n === 0 ? 0 : 1
+      if (p.kind === 'md') {
+        const row = await next({ ...e, props: { ...e.props, text: p.text, isFirstOfReply: e.props.isFirstOfReply && n === 0 } })
+        items.push(n === 0 ? row : <Box key={`t${n}`} marginTop={top}>{row}</Box>)
+        continue
+      }
+      const done = stateOf(p) as Result
+      const scope = `syntax-cmd:md:${String(e.requestId ?? '')}:${n}`
+      const code = (
+        <Box flexDirection="column">
+          {done.lines.map((runs, i) => (
+            <Text key={`l${i}`} wrap="wrap" hover={{ scope }}>{renderRuns(Text, runs, options.codeStrength, scope)}</Text>
+          ))}
+        </Box>
+      )
+      items.push(n === 0 && e.props.isFirstOfReply
+        ? <Box key="b"><Text>⏺ </Text>{code}</Box> // the reply opens on a code block: keep the bullet beside it
+        : <Box key={`c${n}`} paddingLeft={2} marginTop={top}>{code}</Box>)
+    }
+    return <Box flexDirection="column">{items}</Box>
+  }).catch(($, e, next) => next(e))
 }
