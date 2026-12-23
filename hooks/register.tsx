@@ -211,12 +211,14 @@ export const register: Register = (on, userOptions) => {
     )
   })
 
-  // Edit / Write results: the engine draws the diff with its own colours; draw it again with the editor theme
+  // Edit / Write results: the engine draws the diff or the new file with its own colours; draw it again with the editor theme
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
     $.ui.log(`syntax-cmd: ToolResult ${String(e.props.tool)} keys=${Object.keys((e.props.output as object) ?? {}).join(',')}`, { to: 'debug' })
     if ((e.props.tool !== 'Edit' && e.props.tool !== 'Write') || e.props.isErrored) return next(e)
-    const out = e.props.output as { filePath?: string; structuredPatch?: { oldStart: number; newStart: number; lines: string[] }[] } | null
-    const hunks = out?.structuredPatch
+    const out = e.props.output as { type?: string; content?: string; filePath?: string; structuredPatch?: { oldStart: number; newStart: number; lines: string[] }[] } | null
+    // a new file has no patch: its content is drawn as one unmarked hunk
+    const created = out?.type === 'create' && out.content ? out.content.replace(/\n$/, '').split('\n') : null
+    const hunks = created ? [{ oldStart: 1, newStart: 1, lines: created.map(l => ` ${l}`) }] : out?.structuredPatch
     if (!out || !Array.isArray(hunks) || hunks.length === 0) return next(e)
 
     // one source for all hunks (markers stripped) so the grammar state flows; separators are blank lines
@@ -243,19 +245,22 @@ export const register: Register = (on, userOptions) => {
     const added = rows.filter(r => r.kind === '+').length
     const removed = rows.filter(r => r.kind === '-').length
     const width = String(Math.max(...rows.map(r => r.n))).length
-    const shown = e.props.isExpanded ? rows.length : Math.min(rows.length, 40)
+    const shown = e.props.isExpanded ? rows.length : Math.min(rows.length, created ? 10 : 40)
+    const header = created
+      ? `Wrote ${rows.length} line${rows.length === 1 ? '' : 's'}`
+      : `${added > 0 ? `Added ${added} line${added === 1 ? '' : 's'}` : ''}${added > 0 && removed > 0 ? ', ' : ''}${removed > 0 ? `removed ${removed} line${removed === 1 ? '' : 's'}` : ''}`
     const scope = `syntax-cmd:diff:${String(e.props.tool_use_id)}`
 
     return (
       <Box flexDirection="column" marginLeft={2}>
-        <Text dimColor>{`${added > 0 ? `Added ${added} line${added === 1 ? '' : 's'}` : ''}${added > 0 && removed > 0 ? ', ' : ''}${removed > 0 ? `removed ${removed} line${removed === 1 ? '' : 's'}` : ''}`}</Text>
+        <Text dimColor>{header}</Text>
         {rows.slice(0, shown).map((r, n) => {
           if (r.kind === '~') return <Text dimColor>{'  ' + ' '.repeat(width) + ' …'}</Text>
           const bg = r.kind === '+' ? 'diffAdded' : r.kind === '-' ? 'diffRemoved' : undefined
           const runs = done.lines[n] ?? []
           return (
             <Text wrap="wrap">
-              <Text dimColor backgroundColor={bg}>{`${String(r.n).padStart(width)} ${r.kind} `}</Text>
+              <Text dimColor backgroundColor={bg}>{`${String(r.n).padStart(width)} ${created ? '' : `${r.kind} `}`}</Text>
               {runs.length === 0
                 ? <Text backgroundColor={bg}> </Text>
                 : runs.map(run => (

@@ -96,3 +96,18 @@ test('bare and unclosed fences, other surfaces and summaries are left to the eng
   }
   expect(seen.length).toBeGreaterThan(0)
 })
+
+test('a new file written by Write is drawn with theme colours (its patch is empty)', async ($, on) => {
+  engine(on)
+  const ui = await $.ui.mount({
+    plugin: 'syntax-cmd',
+    surface: 'terminal',
+    component: 'ToolResult',
+    requestId: 't1',
+    props: { tool: 'Write', tool_use_id: 't1', isErrored: false, isExpanded: false, output: { type: 'create', filePath: '/tmp/a.ht', content: `${HEAT}\n`, structuredPatch: [] } },
+  } as never)
+  await ui.redraw()
+  expect((await ui.find({ type: 'Text', text: /^func$/ }))?.props.color).toBe('#c792ea')
+  expect(await ui.find({ type: 'Text', text: 'Wrote 3 lines' })).toBeDefined()
+  await ui.unmount()
+})
