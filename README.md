@@ -7,6 +7,7 @@ A [Claude Code](https://claude.com/claude-code) mod that syntax-highlights the c
 - **Bash rows** are highlighted but kept dim, like Claude's own grey text (strength is configurable).
 - **Code inside commands** is highlighted in its own language, deterministically (no AI): `node -e/-p`, `bun -e/-p`, `deno eval`, `tsx -e`, `python -c`, `ruby -e`, `bash -c`, heredocs (`python3 - <<'EOF'`), here-strings, and `cat > file.py <<EOF` (language from the extension).
 - **Code blocks in replies**, edits and newly written files are drawn with the same theme.
+- **Code in Claude's questions** is drawn in colour above the question (up to 12 rows).
 - **`show_code` tool**: Claude can display a snippet in any language (`language: "rust"`, `"py"`, `"sql"`...) in full colour.
 - **Editors**: VS Code, Cursor, Windsurf, VSCodium, VS Code Insiders (real theme and grammars), plus Zed, Sublime Text, JetBrains, Neovim, Helix and Vim (their theme name is mapped to a bundled equivalent). `editor: auto` picks the IDE Claude Code is connected to, else `$VISUAL`/`$EDITOR`, else the first editor found.
 

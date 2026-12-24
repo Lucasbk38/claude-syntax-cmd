@@ -109,6 +109,12 @@ const mergeFailed = (parts: Part[], failed: (p: Part & { kind: 'code' }) => bool
   return out
 }
 
+// What the terminal draws above the question dialog, counted as the engine does: 12 rows of 40 columns
+const ASK_ROWS = 12
+const rowsOf = (code: string) => code.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 40)), 0)
+
+type Question = { question: string; header?: string }
+
 export const register: Register = (on, userOptions) => {
   options = { ...options, ...(userOptions as Partial<Options>) }
 
@@ -273,6 +279,41 @@ export const register: Register = (on, userOptions) => {
       </Box>
     )
   }).catch(($, e, next) => { $.ui.toast(`syntax-cmd diff: ${String((e as any)?.message ?? e)}`); return next(e) })
+
+  // fenced code blocks in a question: drawn above the dialog, and taken out of the question. One that does not fit, or
+  // that the tokenizer fails on, stays in it as written.
+  on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
+    const questions = e.props.questions as Question[]
+    if (!questions.some(q => LABELLED_FENCE.test(q.question))) return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    const drawn = []
+    let room = ASK_ROWS
+    const asked = questions.map((q, n) => {
+      const kept: string[] = []
+      for (const p of splitFences(q.question)) {
+        if (p.kind === 'md') { kept.push(p.text); continue }
+        const payload = { code: p.code, language: p.language }
+        const done = cache.get(keyOf(payload))
+        if (done === undefined) void highlight($, payload)
+        const label = questions.length > 1 && q.header ? 1 : 0
+        const rows = rowsOf(p.code) + label
+        if (done === undefined || done === 'pending' || done === 'failed' || rows > room) { kept.push(p.raw); continue }
+        room -= rows
+        if (label) drawn.push(<Text key={`h${n}`} dimColor>{q.header}</Text>)
+        done.lines.forEach((runs, i) => drawn.push(
+          <Text key={`q${n}:${drawn.length}:${i}`} wrap="wrap">
+            {runs.length === 0 ? ' ' : runs.map(r => <Text color={r.fg === null ? undefined : r.fg} bold={r.b} italic={r.i} underline={r.u}>{r.t}</Text>)}
+          </Text>,
+        ))
+      }
+      return { ...q, question: kept.join('\n\n') || q.question }
+    })
+    if (drawn.length === 0) return next(e)
+    const dialog = await next({ ...e, props: { ...e.props, questions: asked } })
+
+    return <Box flexDirection="column">{drawn}{dialog}</Box>
+  }).catch(($, e, next) => next(e))
 
   // fenced code blocks in Claude's replies: drawn with the editor theme once tokenized; until then (or if the tokenizer
   // fails) the built-in drawing stands. Every markdown part goes through next(e), so hooks beneath (latex-render's
