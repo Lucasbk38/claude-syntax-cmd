@@ -6,9 +6,12 @@ type Options = { editor: string; theme: string; strength: number; codeStrength: 
 
 const SHOW_CODE = 'mcp__syntax-cmd__show_code'
 const DIM_TO = '#999999'
-const MAX_CACHED = 200
+const MAX_CACHED = 3000
+const MAX_RUNNING = 2
 
 const cache = new Map<string, Result | 'pending' | 'failed'>()
+const waiting: (() => Promise<void>)[] = []
+let running = 0
 let options: Options = { editor: 'auto', theme: '', strength: 0.55, codeStrength: 1, collapsedLines: 3 }
 
 const channels = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
@@ -24,10 +27,32 @@ const soften = (hex: string, strength: number) => {
 const keyOf = (payload: { command?: string; code?: string; language?: string }) =>
   payload.code === undefined ? `cmd:${payload.command}` : `code:${payload.language}:${payload.code}`
 
-const highlight = async ($: EngineInterface, payload: { command?: string; code?: string; language?: string }) => {
+// Past the limit the oldest result gives its room but keeps its key: colouring it again would push out another one that
+// is still drawn, without end.
+const forgetOldest = () => {
+  let kept = 0
+  for (const value of cache.values()) if (typeof value === 'object') kept++
+  if (kept <= MAX_CACHED) return
+  for (const [key, value] of cache) if (typeof value === 'object') return void cache.set(key, 'failed')
+}
+
+const startNext = () => {
+  while (running < MAX_RUNNING && waiting.length > 0) {
+    running++
+    void waiting.pop()!().finally(() => { running--; startNext() })
+  }
+}
+
+// A few helpers at a time, the latest request first: it is the one on screen.
+const highlight = ($: EngineInterface, payload: { command?: string; code?: string; language?: string }) =>
+  new Promise<void>(resolve => {
+    cache.set(keyOf(payload), 'pending')
+    waiting.push(() => tokenize($, payload).then(resolve))
+    startNext()
+  })
+
+const tokenize = async ($: EngineInterface, payload: { command?: string; code?: string; language?: string }) => {
   const key = keyOf(payload)
-  cache.set(key, 'pending')
-  if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value as string)
 
   try {
     const done = await $.process.run(['node', `${$.plugin.root}/tokenize.mjs`], {
@@ -36,11 +61,12 @@ const highlight = async ($: EngineInterface, payload: { command?: string; code?:
     })
     if (done.exitCode !== 0) throw new Error(done.stderr.slice(0, 300))
     cache.set(key, JSON.parse(done.stdout) as Result)
+    forgetOldest()
   } catch (error) {
     cache.set(key, 'failed')
     $.ui.log(`syntax-cmd: ${String(error)}`, { to: 'debug' })
   }
-  $.ui.invalidate('ui.render')
+  if (waiting.length % 10 === 0) $.ui.invalidate('ui.render')
 }
 
 const renderRuns = (Text: any, runs: Run[], strength: number, scope: string) =>
