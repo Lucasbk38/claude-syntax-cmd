@@ -27,6 +27,16 @@ const soften = (hex: string, strength: number) => {
 const keyOf = (payload: { command?: string; code?: string; language?: string }) =>
   payload.code === undefined ? `cmd:${payload.command}` : `code:${payload.language}:${payload.code}`
 
+/** The closed run of the fold mod a call belongs to; undefined without that mod, or while the run goes on. */
+const foldOf = async ($: EngineInterface, id = ''): Promise<{ head: string; isOpen: boolean } | undefined> => {
+  const isOn: any = await $.state.get({ plugin: 'fold', key: 'isOn' } as any)
+  if (isOn?.value === false) return undefined
+  const call: any = await $.state.get({ plugin: 'fold', key: 'call', id } as any)
+  if (call?.value === undefined) return undefined
+  const run: any = await $.state.get({ plugin: 'fold', key: 'run', id: call.value } as any)
+  return run?.value
+}
+
 // Past the limit the oldest result gives its room but keeps its key: colouring it again would push out another one that
 // is still drawn, without end.
 const forgetOldest = () => {
@@ -185,6 +195,8 @@ export const register: Register = (on, userOptions) => {
   // into its own ToolUse rows (drawn below) whenever it holds a Bash call
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     if (e.props.isExpanded || !e.props.calls.some(call => call.tool === 'Bash')) return next(e)
+    // a finished group is one line of the fold mod
+    if ((await Promise.all(e.props.calls.map(call => foldOf($, call.tool_use_id)))).some(Boolean)) return next(e)
     return next({ ...e, props: { ...e.props, isExpanded: true } })
   }).catch(($, e, next) => next(e))
 
@@ -198,6 +210,8 @@ export const register: Register = (on, userOptions) => {
       ? typeof input?.code === 'string' ? { code: input.code.trimEnd(), language: String(input.language ?? '') } : null
       : typeof input?.command === 'string' && input.command.trim() !== '' ? { command: input.command.trimEnd() } : null
     if (payload === null) return next(e)
+    const run = isBash && !e.props.isExpanded && !e.props.isRunning ? await foldOf($, e.props.tool_use_id) : undefined
+    if (run && (!run.isOpen || run.head === e.props.tool_use_id)) return next(e)
 
     const done = cache.get(keyOf(payload))
     if (done === undefined) void highlight($, payload)
@@ -247,6 +261,7 @@ export const register: Register = (on, userOptions) => {
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
     $.ui.log(`syntax-cmd: ToolResult ${String(e.props.tool)} keys=${Object.keys((e.props.output as object) ?? {}).join(',')}`, { to: 'debug' })
     if ((e.props.tool !== 'Edit' && e.props.tool !== 'Write') || e.props.isErrored) return next(e)
+    if (!e.props.isExpanded && (await foldOf($, e.props.tool_use_id))?.isOpen === false) return next(e)
     const out = e.props.output as { type?: string; content?: string; filePath?: string; structuredPatch?: { oldStart: number; newStart: number; lines: string[] }[] } | null
     // a new file has no patch: its content is drawn as one unmarked hunk
     const created = out?.type === 'create' && out.content ? out.content.replace(/\n$/, '').split('\n') : null
