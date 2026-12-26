@@ -269,32 +269,44 @@ const findEmbedded = (src, segments) => {
 
 // ---------- main ----------
 
-const src = String(input.code ?? input.command ?? '')
-const language = input.language ? grammarIndex.languages[norm(input.language)] ?? null : null
 const SHELL = 'source.shell'
-let styles
-if (input.code !== undefined) {
-  // plain code in a named language (or the shell when none is named / known)
-  styles = await tokenizeText(language ?? (input.language ? null : SHELL), src)
-} else {
-  styles = await tokenizeText(SHELL, src)
-  for (const e of findEmbedded(src, lex(src))) {
-    const inner = await tokenizeText(e.scope, e.value)
-    for (let k = 0; k < inner.length; k++) styles[e.map[k]] = inner[k]
+
+const render = async one => {
+  const src = String(one.code ?? one.command ?? '')
+  const language = one.language ? grammarIndex.languages[norm(one.language)] ?? null : null
+  let styles
+  if (one.code !== undefined) {
+    // plain code in a named language (or the shell when none is named / known)
+    styles = await tokenizeText(language ?? (one.language ? null : SHELL), src)
+  } else {
+    styles = await tokenizeText(SHELL, src)
+    for (const e of findEmbedded(src, lex(src))) {
+      const inner = await tokenizeText(e.scope, e.value)
+      for (let k = 0; k < inner.length; k++) styles[e.map[k]] = inner[k]
+    }
   }
+
+  const lines = []
+  let offset = 0
+  for (const line of src.split('\n')) {
+    const runs = []
+    for (let c = 0; c < line.length; c++) {
+      const s = styles[offset + c]
+      const last = runs[runs.length - 1]
+      if (last && last.s === s) last.t += line[c]
+      else runs.push({ s, t: line[c] })
+    }
+    lines.push(runs.map(({ s, t }) => ({ t, fg: s?.fg ?? null, b: !!s?.b, i: !!s?.i, u: !!s?.u })))
+    offset += line.length + 1
+  }
+  return { editor: editor.id, theme: wanted, themeSource: resolved.source, language: one.language ? (language ? one.language : null) : undefined, lines }
 }
 
-const lines = []
-let offset = 0
-for (const line of src.split('\n')) {
-  const runs = []
-  for (let c = 0; c < line.length; c++) {
-    const s = styles[offset + c]
-    const last = runs[runs.length - 1]
-    if (last && last.s === s) last.t += line[c]
-    else runs.push({ s, t: line[c] })
-  }
-  lines.push(runs.map(({ s, t }) => ({ t, fg: s?.fg ?? null, b: !!s?.b, i: !!s?.i, u: !!s?.u })))
-  offset += line.length + 1
+// one snippet, or `items`: several for the price of one start of node, answered in their order (null: that one failed)
+if (input.items) {
+  const results = []
+  for (const item of input.items) results.push(await render(item).catch(() => null))
+  process.stdout.write(JSON.stringify({ results }))
+} else {
+  process.stdout.write(JSON.stringify(await render(input)))
 }
-process.stdout.write(JSON.stringify({ editor: editor.id, theme: wanted, themeSource: resolved.source, language: input.language ? (language ? input.language : null) : undefined, lines }))

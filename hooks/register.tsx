@@ -8,9 +8,14 @@ const SHOW_CODE = 'mcp__syntax-cmd__show_code'
 const DIM_TO = '#999999'
 const MAX_CACHED = 3000
 const MAX_RUNNING = 2
+const BATCH = 25
+const BATCH_CHARS = 40_000
+
+type Payload = { command?: string; code?: string; language?: string }
+type Waiting = { payload: Payload; done: () => void }
 
 const cache = new Map<string, Result | 'pending' | 'failed'>()
-const waiting: (() => Promise<void>)[] = []
+const waiting: Waiting[] = []
 let running = 0
 let options: Options = { editor: 'auto', theme: '', strength: 0.55, codeStrength: 1, collapsedLines: 3 }
 
@@ -46,37 +51,57 @@ const forgetOldest = () => {
   for (const [key, value] of cache) if (typeof value === 'object') return void cache.set(key, 'failed')
 }
 
-const startNext = () => {
+// Starting node and loading the theme costs far more than colouring a snippet: what waits is coloured in one go.
+const startNext = ($: EngineInterface) => {
   while (running < MAX_RUNNING && waiting.length > 0) {
+    // the latest requests first: they are the ones on screen
+    const batch: Waiting[] = []
+    let room = BATCH_CHARS
+    while (waiting.length > 0 && batch.length < BATCH && room > 0) {
+      const next = waiting.pop()!
+      room -= (next.payload.command ?? next.payload.code ?? '').length
+      batch.push(next)
+    }
     running++
-    void waiting.pop()!().finally(() => { running--; startNext() })
+    void tokenize($, batch.map(one => one.payload)).finally(() => {
+      for (const one of batch) one.done()
+      running--
+      startNext($)
+    })
   }
 }
 
-// A few helpers at a time, the latest request first: it is the one on screen.
-const highlight = ($: EngineInterface, payload: { command?: string; code?: string; language?: string }) =>
-  new Promise<void>(resolve => {
+const highlight = ($: EngineInterface, payload: Payload) =>
+  new Promise<void>(done => {
     cache.set(keyOf(payload), 'pending')
-    waiting.push(() => tokenize($, payload).then(resolve))
-    startNext()
+    waiting.push({ payload, done })
+    // after what asks in the same turn has asked, so that it goes in the same batch
+    if (waiting.length === 1) void Promise.resolve().then(() => startNext($))
   })
 
-const tokenize = async ($: EngineInterface, payload: { command?: string; code?: string; language?: string }) => {
-  const key = keyOf(payload)
-
+const tokenize = async ($: EngineInterface, payloads: Payload[]) => {
   try {
+    const one = payloads.length === 1 ? payloads[0]! : { items: payloads }
     const done = await $.process.run(['node', `${$.plugin.root}/tokenize.mjs`], {
-      stdin: JSON.stringify({ ...payload, editor: options.editor, theme: options.theme }),
-      timeoutMs: 8000,
+      stdin: JSON.stringify({ ...one, editor: options.editor, theme: options.theme }),
+      timeoutMs: 8000 + 200 * payloads.length,
     })
     if (done.exitCode !== 0) throw new Error(done.stderr.slice(0, 300))
-    cache.set(key, JSON.parse(done.stdout) as Result)
+    const answer = JSON.parse(done.stdout)
+    const results = (payloads.length === 1 ? [answer] : answer.results) as (Result | null)[]
+    payloads.forEach((payload, i) => cache.set(keyOf(payload), results[i] ?? 'failed'))
     forgetOldest()
   } catch (error) {
-    cache.set(key, 'failed')
+    // one snippet may have sunk the whole run: each gets its own chance
+    if (payloads.length > 1) {
+      for (const payload of payloads) await tokenize($, [payload])
+
+      return
+    }
+    cache.set(keyOf(payloads[0]!), 'failed')
     $.ui.log(`syntax-cmd: ${String(error)}`, { to: 'debug' })
   }
-  if (waiting.length % 10 === 0) $.ui.invalidate('ui.render')
+  $.ui.invalidate('ui.render')
 }
 
 const renderRuns = (Text: any, runs: Run[], strength: number, scope: string) =>
@@ -259,7 +284,6 @@ export const register: Register = (on, userOptions) => {
 
   // Edit / Write results: the engine draws the diff or the new file with its own colours; draw it again with the editor theme
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    $.ui.log(`syntax-cmd: ToolResult ${String(e.props.tool)} keys=${Object.keys((e.props.output as object) ?? {}).join(',')}`, { to: 'debug' })
     if ((e.props.tool !== 'Edit' && e.props.tool !== 'Write') || e.props.isErrored) return next(e)
     if (!e.props.isExpanded && (await foldOf($, e.props.tool_use_id))?.isOpen === false) return next(e)
     const out = e.props.output as { type?: string; content?: string; filePath?: string; structuredPatch?: { oldStart: number; newStart: number; lines: string[] }[] } | null
