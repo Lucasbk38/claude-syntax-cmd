@@ -21,7 +21,7 @@ claude plugin marketplace add Lucasbk38/claude-syntax-cmd && claude plugin insta
 
 On Windows PowerShell 5, replace `&&` with `;`. Then restart Claude Code, or run `/reload-plugins`.
 
-Requires `node` on the PATH.
+Requires `bun` or `node` on the PATH. Bun is used when both are there: it is faster.
 
 ## Configure
 

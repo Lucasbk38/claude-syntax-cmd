@@ -51,7 +51,7 @@ const forgetOldest = () => {
   for (const [key, value] of cache) if (typeof value === 'object') return void cache.set(key, 'failed')
 }
 
-// Starting node and loading the theme costs far more than colouring a snippet: what waits is coloured in one go.
+// Starting the helper and loading the theme costs far more than colouring a snippet: what waits is coloured in one go.
 const startNext = ($: EngineInterface) => {
   while (running < MAX_RUNNING && waiting.length > 0) {
     // the latest requests first: they are the ones on screen
@@ -79,10 +79,22 @@ const highlight = ($: EngineInterface, payload: Payload) =>
     if (waiting.length === 1) void Promise.resolve().then(() => startNext($))
   })
 
+let runtime: Promise<'bun' | 'node'> | null = null
+
+// Bun colours in less time than node; node serves whoever has no bun
+const findRuntime = async ($: EngineInterface) => {
+  try {
+    return (await $.process.run(['bun', '--version'], { timeoutMs: 4000 })).exitCode === 0 ? 'bun' : 'node'
+  } catch {
+    return 'node'
+  }
+}
+
 const tokenize = async ($: EngineInterface, payloads: Payload[]) => {
   try {
+    runtime ??= findRuntime($)
     const one = payloads.length === 1 ? payloads[0]! : { items: payloads }
-    const done = await $.process.run(['node', `${$.plugin.root}/tokenize.mjs`], {
+    const done = await $.process.run([await runtime, `${$.plugin.root}/tokenize.mjs`], {
       stdin: JSON.stringify({ ...one, editor: options.editor, theme: options.theme }),
       timeoutMs: 8000 + 200 * payloads.length,
     })
